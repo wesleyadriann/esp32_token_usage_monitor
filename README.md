@@ -1,0 +1,32 @@
+# ESP32 Token Usage Monitor
+
+Monitor experimental de utilização do ChatGPT em um ESP32-C3 SuperMini, com display OLED SSD1306 e interface web local.
+
+> **Aviso:** o login e a consulta reutilizam endpoints internos não documentados do ChatGPT e um client ID encontrado em uma implementação de terceiros. Não são APIs públicas oficialmente suportadas pela OpenAI; podem parar de funcionar ou ter seu uso restringido. O projeto não é afiliado à OpenAI.
+
+## Hardware
+
+- ESP32-C3 SuperMini
+- OLED SSD1306 I²C, 128×32, endereço `0x3C`
+
+## Configuração
+
+Crie `secrets.h` na pasta do sketch (ele é ignorado pelo Git):
+
+```cpp
+#pragma once
+const char *WIFI_SSID = "SEU_WIFI";
+const char *WIFI_PASSWORD = "SENHA_WIFI";
+```
+
+Instale as bibliotecas **Adafruit SSD1306** e **Adafruit GFX** pela Arduino IDE. `WebServer`, `Preferences`, Wi-Fi e mbedTLS são fornecidos pelo core Arduino para ESP32.
+
+Selecione a placa ESP32-C3, compile e grave `token_usage.ino`. O ESP32 inicia a interface HTTP na porta **80**; abra `http://<IP-do-ESP32>/` em um dispositivo na mesma rede local.
+
+## Segurança e limitações
+
+- Não encaminhe a porta 80 para a internet. O callback OAuth é transferido pela rede local em HTTP.
+- Tokens OAuth são guardados na NVS; a NVS/flash não está criptografada por padrão. A proteção em repouso exige configurar criptografia de flash/NVS.
+- O OAuth depende de um client ID e endpoints não oficiais. Uma rejeição do provedor deve ser tratada como limitação, sem contornos.
+- `root_ca.h` contém autoridades certificadoras para validação TLS das chamadas externas. Uma rotação da cadeia pode exigir atualização dos certificados.
+- Não versione `secrets.h`, tokens, URLs de callback ou credenciais.

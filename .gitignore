@@ -1,0 +1,15 @@
+# Credenciais locais — nunca versionar
+secrets.h
+.env
+.env.*
+auth.json
+credentials.json
+
+# Artefatos Arduino/ESP32
+.pio/
+build/
+*.bin
+*.elf
+
+# Sistema operacional / editor
+.DS_Store
