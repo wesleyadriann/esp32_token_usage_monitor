@@ -21,18 +21,18 @@ const char *WIFI_PASSWORD = "SENHA_WIFI";
 
 Instale as bibliotecas **Adafruit SSD1306** e **Adafruit GFX** pela Arduino IDE. `WebServer`, `Preferences`, Wi-Fi e mbedTLS são fornecidos pelo core Arduino para ESP32.
 
-Selecione a placa ESP32-C3, compile e grave `token_usage.ino`. Quando o Wi-Fi conectar, o ESP32 chama `server.begin()` para a interface HTTP na porta **80**; abra `http://<IP-do-ESP32>/` em um dispositivo na mesma rede local. O IP atual aparece no Serial Monitor após a conexão e pode mudar após reconexões. Consulte `/api/status` para confirmar que a interface está respondendo.
+Selecione a placa ESP32-C3, compile e grave `token_usage.ino`. Quando o Wi-Fi obtiver um IPv4 utilizável, o ESP32 chama `server.begin()` para a interface HTTP na porta **80**; abra `http://<IP-do-ESP32>/` em um dispositivo na mesma rede local. O OLED mostra o IPv4 atual por cinco segundos após conexão/reconexão, e o Serial Monitor também registra mudanças de IP. Consulte `/api/status` para confirmar que a interface está respondendo.
 
-O Serial Monitor usa **115200 baud** e mostra o status Wi-Fi, pedidos de reconexão do sketch, backoff, IP local e chamadas de início/pausa do servidor. O número de tentativa conta os pedidos feitos pelo firmware; o driver Wi-Fi ainda pode realizar atividade interna entre eles. O sketch não imprime SSID, senha ou tokens; porém, o core ESP32 pode imprimir informações da rede em **Core Debug Level: Verbose**, então use `None` ou `Error` ao compartilhar logs. No ESP32-C3 SuperMini com USB nativo, habilite **Tools → USB CDC On Boot → Enabled** na Arduino IDE e selecione a porta USB correta; sem CDC habilitado, `Serial` pode estar direcionado à UART em vez do USB conectado ao computador.
+O Serial Monitor usa **115200 baud** e mostra o status Wi-Fi, pedidos de reconexão do sketch, backoff, IP local e chamadas de início/pausa do servidor. A contagem começa com `WiFi.begin()` como pedido **#1**; cada chamada subsequente a `WiFi.reconnect()` é contada, mesmo se o core a recusar. Tentativas internas do driver não são contadas e o retorno `true` só indica que o pedido foi aceito pelo core, não que já há associação ou IP. O sketch não imprime SSID, senha ou tokens; porém, o core ESP32 pode imprimir informações da rede em **Core Debug Level: Verbose**, então use `None` ou `Error` ao compartilhar logs. No ESP32-C3 SuperMini com USB nativo, habilite **Tools → USB CDC On Boot → Enabled** na Arduino IDE e selecione a porta USB correta; sem CDC habilitado, `Serial` pode estar direcionado à UART em vez do USB conectado ao computador.
 
 ## Teste de recuperação do Wi-Fi
 
-1. Desligue o ponto de acesso e reinicie o ESP32. O OLED mostra o estado, número da próxima tentativa e backoff; o firmware não bloqueia o `setup()` esperando o Wi-Fi.
-2. Ligue o ponto de acesso. O firmware permite até 60 segundos para associação e obtenção de IP antes de reiniciar uma tentativa ainda pendente; falhas subsequentes usam backoff crescente, limitado a 30 segundos.
+1. Desligue o ponto de acesso e reinicie o ESP32. O OLED mostra o estado, o número do pedido atual/próximo e o temporizador de conexão ou backoff; o firmware não bloqueia o `setup()` esperando o Wi-Fi.
+2. Ligue o ponto de acesso. Enquanto o core reportar associação sem IPv4 (`WL_IDLE_STATUS`/evento de associação), o firmware espera até 60 segundos mesmo que não haja tentativa local marcada. Uma negociação ainda em andamento também não é encerrada por um status terminal possivelmente antigo; após timeout, pedidos de reconexão usam backoff crescente até 30 segundos.
 3. Quando o Serial Monitor informar o IP local, abra `http://<IP>/` e confirme que a interface e `/api/status` respondem. `WebServer::begin()` não retorna confirmação de `bind/listen`, então o teste HTTP é a confirmação operacional.
-4. Desligue o ponto de acesso durante a operação. O OLED deve indicar a desconexão e o estado da tentativa. Ligue-o novamente e confirme no Serial o novo IP e a resposta da interface; o IP pode mudar.
+4. Desligue o ponto de acesso durante a operação. O OLED deve indicar a desconexão e o estado da tentativa. Ligue-o novamente e confirme o novo IP no OLED/Serial e a resposta da interface; o IP pode mudar.
 
-A consulta de utilização depende do relógio UTC sincronizado por NTP. Se a hora ainda não estiver sincronizada, `/api/chatgpt/usage` responde `503` com estado de aguardo em vez de calcular um reset incorreto.
+A consulta de utilização e a troca do callback OAuth dependem de uma sincronização NTP confirmada. Se ela ainda não ocorreu, `/api/chatgpt/usage` e o callback respondem `503`. O callback não consome o código, `state` ou verificador nessa resposta; aguarde e reenvie a mesma URL enquanto o código ainda estiver válido.
 
 ## Segurança e limitações
 
