@@ -23,6 +23,8 @@ Instale as bibliotecas **Adafruit SSD1306** e **Adafruit GFX** pela Arduino IDE.
 
 Selecione a placa ESP32-C3, compile e grave `token_usage.ino`. Quando o Wi-Fi conectar, o ESP32 inicia a interface HTTP na porta **80**; abra `http://<IP-do-ESP32>/` em um dispositivo na mesma rede local. O IP atual é mostrado no OLED e pode mudar após reconexões.
 
+O Serial Monitor usa **115200 baud** e mostra o status Wi-Fi, tentativas de reconexão, backoff, IP local e início/pausa do servidor. SSID, senha e tokens não são impressos.
+
 ## Teste de recuperação do Wi-Fi
 
 1. Desligue o ponto de acesso e reinicie o ESP32. O OLED deve indicar que o Wi-Fi está desconectado; o firmware continua executando sem bloquear a inicialização por 30 segundos.
