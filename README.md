@@ -21,7 +21,14 @@ const char *WIFI_PASSWORD = "SENHA_WIFI";
 
 Instale as bibliotecas **Adafruit SSD1306** e **Adafruit GFX** pela Arduino IDE. `WebServer`, `Preferences`, Wi-Fi e mbedTLS são fornecidos pelo core Arduino para ESP32.
 
-Selecione a placa ESP32-C3, compile e grave `token_usage.ino`. O ESP32 inicia a interface HTTP na porta **80**; abra `http://<IP-do-ESP32>/` em um dispositivo na mesma rede local.
+Selecione a placa ESP32-C3, compile e grave `token_usage.ino`. Quando o Wi-Fi conectar, o ESP32 inicia a interface HTTP na porta **80**; abra `http://<IP-do-ESP32>/` em um dispositivo na mesma rede local. O IP atual é mostrado no OLED e pode mudar após reconexões.
+
+## Teste de recuperação do Wi-Fi
+
+1. Desligue o ponto de acesso e reinicie o ESP32. O OLED deve indicar que o Wi-Fi está desconectado; o firmware continua executando sem bloquear a inicialização por 30 segundos.
+2. Ligue o ponto de acesso. O firmware tenta reconectar com intervalos crescentes, limitados a 30 segundos. Quando conectar, o servidor HTTP é iniciado sem reiniciar o ESP32.
+3. Abra `http://<IP-mostrado-no-OLED>/` e confirme que a interface e `/api/status` respondem.
+4. Desligue o ponto de acesso durante a operação. O OLED deve indicar a desconexão. Ligue-o novamente, observe o IP (que pode mudar) e confirme que a interface volta a responder.
 
 ## Segurança e limitações
 

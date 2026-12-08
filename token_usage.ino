@@ -41,6 +41,13 @@ String lastUsageStatus = "Ainda não consultado";
 String lastUpdated;
 String usageJson;
 unsigned long lastOledUpdate = 0;
+static const unsigned long WIFI_RETRY_INITIAL_MS = 5000;
+static const unsigned long WIFI_RETRY_MAX_MS = 30000;
+unsigned long wifiRetryDelayMs = WIFI_RETRY_INITIAL_MS;
+unsigned long lastWifiRetryMs = 0;
+bool wasWifiConnected = false;
+bool webServerRunning = false;
+bool timeServiceConfigured = false;
 
 void showOled(const char *line1, const char *line2 = "") {
   display.clearDisplay(); display.setTextSize(1); display.setTextColor(SSD1306_WHITE);
@@ -241,23 +248,47 @@ void handleUsage(){if(!guardApi())return;String error;if(!fetchUsage(error)){if(
 }
 void handleNotFound(){server.send(404,"text/plain","Not found");}
 
+void configureWebRoutes() {
+  const char *headers[]={"Origin","X-AI-Monitor"};server.collectHeaders(headers,2);
+  server.on("/",HTTP_GET,handleRoot);server.on("/api/status",HTTP_GET,handleStatus);server.on("/api/chatgpt/status",HTTP_GET,handleChatStatus);
+  server.on("/api/chatgpt/connect",HTTP_POST,handleConnect);server.on("/api/chatgpt/callback",HTTP_POST,handleCallback);server.on("/api/chatgpt/disconnect",HTTP_POST,handleDisconnect);server.on("/api/chatgpt/usage",HTTP_GET,handleUsage);server.onNotFound(handleNotFound);
+}
+
+void serviceWiFiAndServer() {
+  const bool connected=WiFi.status()==WL_CONNECTED;
+  if(connected) {
+    wifiRetryDelayMs=WIFI_RETRY_INITIAL_MS;
+    if(!timeServiceConfigured){configTime(0,0,"pool.ntp.org","time.nist.gov");timeServiceConfigured=true;}
+    if(!webServerRunning){server.begin();webServerRunning=true;}
+    if(!wasWifiConnected)showOled(authenticated?"CHATGPT OK":"CHATGPT AUTH",WiFi.localIP().toString().c_str());
+    wasWifiConnected=true;
+    return;
+  }
+
+  if(wasWifiConnected) {
+    if(webServerRunning){server.stop();webServerRunning=false;}
+    wasWifiConnected=false;
+    lastWifiRetryMs=millis();
+    wifiRetryDelayMs=WIFI_RETRY_INITIAL_MS;
+    showOled("Wi-Fi desconectado","Reconectando...");
+  }
+  if(!lastWifiRetryMs||millis()-lastWifiRetryMs>=wifiRetryDelayMs) {
+    lastWifiRetryMs=millis();
+    WiFi.reconnect();
+    wifiRetryDelayMs=min(wifiRetryDelayMs*2,WIFI_RETRY_MAX_MS);
+  }
+}
+
 void setup() {
   Serial.begin(115200);Wire.begin();
   if(!display.begin(SSD1306_SWITCHCAPVCC,0x3C)){while(true)delay(1000);}
-  showOled("Conectando Wi-Fi...");WiFi.mode(WIFI_STA);WiFi.begin(WIFI_SSID,WIFI_PASSWORD);
-  unsigned long started=millis();while(WiFi.status()!=WL_CONNECTED&&millis()-started<30000)delay(250);
-  if(WiFi.status()!=WL_CONNECTED){showOled("Wi-Fi indisponivel");return;}
-  // Evita a latência do modem sleep nas requisições curtas da interface local.
-  WiFi.setSleep(false);
-  configTime(0,0,"pool.ntp.org","time.nist.gov");
-  unsigned long clockStart=millis();while(time(nullptr)<1700000000&&millis()-clockStart<10000)delay(100);
-  loadCredentials();
-  const char *headers[]={"Origin","X-AI-Monitor"};server.collectHeaders(headers,2);
-  server.on("/",HTTP_GET,handleRoot);server.on("/api/status",HTTP_GET,handleStatus);server.on("/api/chatgpt/status",HTTP_GET,handleChatStatus);
-  server.on("/api/chatgpt/connect",HTTP_POST,handleConnect);server.on("/api/chatgpt/callback",HTTP_POST,handleCallback);server.on("/api/chatgpt/disconnect",HTTP_POST,handleDisconnect);server.on("/api/chatgpt/usage",HTTP_GET,handleUsage);server.onNotFound(handleNotFound);server.begin();
-  showOled(authenticated?"CHATGPT OK":"CHATGPT AUTH",WiFi.localIP().toString().c_str());
+  showOled("Iniciando Wi-Fi...");loadCredentials();configureWebRoutes();
+  WiFi.mode(WIFI_STA);WiFi.setSleep(false);WiFi.setAutoReconnect(false);WiFi.begin(WIFI_SSID,WIFI_PASSWORD);
+  lastWifiRetryMs=millis();
 }
 void loop() {
-  if(WiFi.status()!=WL_CONNECTED){WiFi.reconnect();delay(100);return;}
-  server.handleClient();updateOled();delay(2);
+  serviceWiFiAndServer();
+  if(webServerRunning)server.handleClient();
+  updateOled();
+  delay(5);
 }
