@@ -43,16 +43,19 @@ String usageJson;
 unsigned long lastOledUpdate = 0;
 static const unsigned long WIFI_RETRY_INITIAL_MS = 5000;
 static const unsigned long WIFI_RETRY_MAX_MS = 30000;
+static const unsigned long WIFI_CONNECT_TIMEOUT_MS = 60000;
 unsigned long wifiRetryDelayMs = WIFI_RETRY_INITIAL_MS;
 unsigned long lastWifiRetryMs = 0;
+unsigned long wifiAttemptStartedMs = 0;
 bool wasWifiConnected = false;
 bool webServerRunning = false;
 bool timeServiceConfigured = false;
+bool wifiAttemptInProgress = false;
 uint32_t wifiRetryCount = 0;
 
 const char *wifiStatusName(wl_status_t status) {
   switch(status) {
-    case WL_IDLE_STATUS: return "ocioso";
+    case WL_IDLE_STATUS: return "aguardando IP";
     case WL_NO_SSID_AVAIL: return "sem SSID";
     case WL_SCAN_COMPLETED: return "scan concluido";
     case WL_CONNECTED: return "conectado";
@@ -172,6 +175,7 @@ bool refreshAccess(String &error) {
 }
 bool ensureFresh(String &error) {if(!authenticated||!accessToken.length()){error="Conta não autenticada";return false;}if(refreshToken.length()&&tokenExpiresAt&&time(nullptr)>tokenExpiresAt-120)return refreshAccess(error);return true;}
 bool fetchUsage(String &error) {
+  if(time(nullptr)<1700000000){error="Aguardando sincronizacao do relogio via NTP";lastUsageStatus=error;return false;}
   if(!ensureFresh(error))return false;String response;int status=0;
   if(!httpsRequest(USAGE_URL,"GET","",accessToken,response,status)){error="Falha TLS/rede na consulta";lastUsageStatus=error;return false;}
   if(status==401&&refreshToken.length()){if(!refreshAccess(error))return false;if(!httpsRequest(USAGE_URL,"GET","",accessToken,response,status)){error="Falha TLS/rede após renovar";return false;}}
@@ -218,16 +222,20 @@ void displayUsageOled() {
   display.display();
 }
 void displayWifiRetryOled() {
-  unsigned long elapsed=millis()-lastWifiRetryMs;
-  unsigned long remainingMs=elapsed>=wifiRetryDelayMs?0:wifiRetryDelayMs-elapsed;
+  unsigned long elapsed=wifiAttemptInProgress?millis()-wifiAttemptStartedMs:millis()-lastWifiRetryMs;
+  unsigned long interval=wifiAttemptInProgress?WIFI_CONNECT_TIMEOUT_MS:wifiRetryDelayMs;
+  unsigned long remainingMs=elapsed>=interval?0:interval-elapsed;
   unsigned long remainingSeconds=(remainingMs+999)/1000;
   char line[22];
   display.clearDisplay();display.setTextSize(1);display.setTextColor(SSD1306_WHITE);display.setCursor(0,0);
   display.println("WI-FI DESCONECTADO");
-  uint32_t shownAttempt=wifiRetryCount?wifiRetryCount:1;
-  snprintf(line,sizeof(line),"Tentativa #%lu",(unsigned long)shownAttempt);display.println(line);
-  snprintf(line,sizeof(line),"Status: %s",wifiStatusName(WiFi.status()));display.println(line);
-  snprintf(line,sizeof(line),"Proxima em: %lus",remainingSeconds);display.println(line);
+  uint32_t shownAttempt=wifiRetryCount+(wifiAttemptInProgress?0:1);
+  snprintf(line,sizeof(line),wifiAttemptInProgress?"Conectando #%lu":"Proxima #%lu",(unsigned long)shownAttempt);display.println(line);
+  if(WiFi.status()==WL_IDLE_STATUS)snprintf(line,sizeof(line),"Status: DHCP pendente");
+  else snprintf(line,sizeof(line),"Status: %s",wifiStatusName(WiFi.status()));
+  display.println(line);
+  const char *timerLabel=wifiAttemptInProgress?(WiFi.status()==WL_IDLE_STATUS?"DHCP em: %lus":"Timeout em: %lus"):"Backoff: %lus";
+  snprintf(line,sizeof(line),timerLabel,remainingSeconds);display.println(line);
   display.display();
 }
 String windowJson(const String &key) {
@@ -275,7 +283,7 @@ void handleCallback(){if(!guardApi(true))return;String callback=server.arg("call
   code="";verifier="";sendJson(200,"{\"ok\":true,\"message\":\"Autenticação concluída\"}");
 }
 void handleDisconnect(){if(!guardApi(true))return;pendingState="";pendingVerifier="";clearCredentials();authStatus="Desconectado";showOled("CHATGPT AUTH",WiFi.localIP().toString().c_str());sendJson(200,"{\"ok\":true}");}
-void handleUsage(){if(!guardApi())return;String error;if(!fetchUsage(error)){if(error.startsWith("Sessão expirada")||error.startsWith("Renovação recusada")){clearCredentials();authStatus="Erro: sessão expirada";}sendJson(502,"{\"error\":\""+jsonEscape(error)+"\"}");return;}
+void handleUsage(){if(!guardApi())return;String error;if(!fetchUsage(error)){if(error.startsWith("Sessão expirada")||error.startsWith("Renovação recusada")){clearCredentials();authStatus="Erro: sessão expirada";}int httpStatus=error.startsWith("Aguardando sincronizacao")?503:502;sendJson(httpStatus,"{\"error\":\""+jsonEscape(error)+"\"}");return;}
   String body="{\"status\":\""+jsonEscape(lastUsageStatus)+"\",\"updated\":\""+jsonEscape(lastUpdated)+"\",\"primary\":"+windowJson("primary_window")+",\"secondary\":"+windowJson("secondary_window")+"}";sendJson(200,body);
 }
 void handleNotFound(){server.send(404,"text/plain","Not found");}
@@ -287,14 +295,15 @@ void configureWebRoutes() {
 }
 
 void serviceWiFiAndServer() {
-  const bool connected=WiFi.status()==WL_CONNECTED;
+  const wl_status_t status=WiFi.status();
+  const bool connected=status==WL_CONNECTED;
   if(connected) {
     wifiRetryDelayMs=WIFI_RETRY_INITIAL_MS;
     wifiRetryCount=0;
-    if(!timeServiceConfigured){configTime(0,0,"pool.ntp.org","time.nist.gov");timeServiceConfigured=true;}
+    wifiAttemptInProgress=false;
+    if(!timeServiceConfigured){configTime(0,0,"pool.ntp.org","time.nist.gov");timeServiceConfigured=true;Serial.printf("[%lu ms] Sincronizacao NTP iniciada\n",millis());}
     if(!wasWifiConnected){logWifiStatus("conectado; IP local obtido");Serial.printf("[%lu ms] IP: %s\n",millis(),WiFi.localIP().toString().c_str());}
-    if(!webServerRunning){server.begin();webServerRunning=true;Serial.printf("[%lu ms] HTTP server iniciado na porta 80\n",millis());}
-    if(!wasWifiConnected)showOled(authenticated?"CHATGPT OK":"CHATGPT AUTH",WiFi.localIP().toString().c_str());
+    if(!webServerRunning){server.begin();webServerRunning=true;Serial.printf("[%lu ms] server.begin() chamado; teste a porta 80 via /api/status\n",millis());}
     wasWifiConnected=true;
     return;
   }
@@ -305,17 +314,36 @@ void serviceWiFiAndServer() {
     wasWifiConnected=false;
     lastWifiRetryMs=millis();
     wifiRetryDelayMs=WIFI_RETRY_INITIAL_MS;
-    showOled("Wi-Fi desconectado","Reconectando...");
+    wifiRetryCount=0;
+    wifiAttemptInProgress=false;
+    timeServiceConfigured=false;
   }
-  if(millis()-lastWifiRetryMs>=wifiRetryDelayMs) {
+
+  // WL_IDLE_STATUS can mean association/DHCP is still in progress. Do not
+  // restart that negotiation on the short retry backoff; allow a bounded window.
+  if(wifiAttemptInProgress) {
+    const unsigned long attemptAge=millis()-wifiAttemptStartedMs;
+    const bool definiteFailure=status==WL_NO_SSID_AVAIL||status==WL_CONNECT_FAILED||status==WL_CONNECTION_LOST;
+    if(!definiteFailure&&attemptAge<WIFI_CONNECT_TIMEOUT_MS)return;
+    Serial.printf("[%lu ms] Tentativa Wi-Fi #%lu falhou/expirou; status=%s (%d), duracao=%lu ms\n",
+                  millis(),(unsigned long)wifiRetryCount,wifiStatusName(status),(int)status,attemptAge);
+    wifiAttemptInProgress=false;
     lastWifiRetryMs=millis();
-    wifiRetryCount++;
-    Serial.printf("[%lu ms] Tentativa Wi-Fi #%lu; proximo intervalo maximo=%lu ms; status=%s (%d)\n",
-                  millis(),(unsigned long)wifiRetryCount,wifiRetryDelayMs,
-                  wifiStatusName(WiFi.status()),(int)WiFi.status());
-    bool requested=WiFi.reconnect();
-    Serial.printf("[%lu ms] Pedido de reconexao %s\n",millis(),requested?"aceito":"recusado");
-    wifiRetryDelayMs=min(wifiRetryDelayMs*2,WIFI_RETRY_MAX_MS);
+  }
+
+  if(millis()-lastWifiRetryMs>=wifiRetryDelayMs) {
+    const uint32_t nextAttempt=wifiRetryCount+1;
+    const unsigned long nextBackoff=min(wifiRetryDelayMs*2,WIFI_RETRY_MAX_MS);
+    Serial.printf("[%lu ms] Enviando pedido de reconexao #%lu; status=%s (%d); proximo backoff se falhar=%lu ms\n",
+                  millis(),(unsigned long)nextAttempt,wifiStatusName(status),(int)status,nextBackoff);
+    const bool requested=WiFi.reconnect();
+    wifiRetryCount=nextAttempt;
+    wifiAttemptStartedMs=millis();
+    lastWifiRetryMs=wifiAttemptStartedMs;
+    wifiRetryDelayMs=nextBackoff;
+    wifiAttemptInProgress=requested;
+    Serial.printf("[%lu ms] Pedido de reconexao %s; aguardando associacao/IP por ate %lu ms\n",
+                  millis(),requested?"aceito":"recusado",WIFI_CONNECT_TIMEOUT_MS);
   }
 }
 
@@ -330,6 +358,8 @@ void setup() {
   Serial.println("[Wi-Fi] Tentativa #1 via WiFi.begin; aguardando associacao sem bloquear setup");
   WiFi.begin(WIFI_SSID,WIFI_PASSWORD);
   wifiRetryCount=1;
+  wifiAttemptStartedMs=millis();
+  wifiAttemptInProgress=true;
   logWifiStatus("tentativa inicial iniciada");
   lastWifiRetryMs=millis();
 }
