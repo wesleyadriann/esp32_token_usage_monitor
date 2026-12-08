@@ -53,11 +53,11 @@ uint32_t wifiRetryCount = 0;
 const char *wifiStatusName(wl_status_t status) {
   switch(status) {
     case WL_IDLE_STATUS: return "ocioso";
-    case WL_NO_SSID_AVAIL: return "SSID indisponivel";
+    case WL_NO_SSID_AVAIL: return "sem SSID";
     case WL_SCAN_COMPLETED: return "scan concluido";
     case WL_CONNECTED: return "conectado";
-    case WL_CONNECT_FAILED: return "falha de conexao";
-    case WL_CONNECTION_LOST: return "conexao perdida";
+    case WL_CONNECT_FAILED: return "falha conexao";
+    case WL_CONNECTION_LOST: return "perda conexao";
     case WL_DISCONNECTED: return "desconectado";
     default: return "desconhecido";
   }
@@ -217,6 +217,19 @@ void displayUsageOled() {
   else display.println("Aguardando consulta");
   display.display();
 }
+void displayWifiRetryOled() {
+  unsigned long elapsed=millis()-lastWifiRetryMs;
+  unsigned long remainingMs=elapsed>=wifiRetryDelayMs?0:wifiRetryDelayMs-elapsed;
+  unsigned long remainingSeconds=(remainingMs+999)/1000;
+  char line[22];
+  display.clearDisplay();display.setTextSize(1);display.setTextColor(SSD1306_WHITE);display.setCursor(0,0);
+  display.println("WI-FI DESCONECTADO");
+  uint32_t shownAttempt=wifiRetryCount?wifiRetryCount:1;
+  snprintf(line,sizeof(line),"Tentativa #%lu",(unsigned long)shownAttempt);display.println(line);
+  snprintf(line,sizeof(line),"Status: %s",wifiStatusName(WiFi.status()));display.println(line);
+  snprintf(line,sizeof(line),"Proxima em: %lus",remainingSeconds);display.println(line);
+  display.display();
+}
 String windowJson(const String &key) {
   double pct=0;long reset=-1,duration=0;bool hasDuration=false,found=false;if(!parseWindow(usageJson,key.c_str(),pct,reset,duration,hasDuration,found))return "null";
   String s="{\"used_percent\":"+String(pct,2);if(hasDuration)s+=",\"window_seconds\":"+String(duration);if(reset>=-1)s+=",\"reset_in_seconds\":"+String(reset);s+="}";return s;
@@ -245,7 +258,7 @@ String codeDigest(const String &code) {
 }
 void updateOled() {
   if(millis()-lastOledUpdate<2000)return;lastOledUpdate=millis();
-  if(WiFi.status()!=WL_CONNECTED){showOled("Wi-Fi desconectado","Reconectando...");return;}
+  if(WiFi.status()!=WL_CONNECTED){displayWifiRetryOled();return;}
   displayUsageOled();
 }
 
@@ -294,7 +307,7 @@ void serviceWiFiAndServer() {
     wifiRetryDelayMs=WIFI_RETRY_INITIAL_MS;
     showOled("Wi-Fi desconectado","Reconectando...");
   }
-  if(!lastWifiRetryMs||millis()-lastWifiRetryMs>=wifiRetryDelayMs) {
+  if(millis()-lastWifiRetryMs>=wifiRetryDelayMs) {
     lastWifiRetryMs=millis();
     wifiRetryCount++;
     Serial.printf("[%lu ms] Tentativa Wi-Fi #%lu; proximo intervalo maximo=%lu ms; status=%s (%d)\n",
@@ -307,13 +320,16 @@ void serviceWiFiAndServer() {
 }
 
 void setup() {
-  Serial.begin(115200);Wire.begin();
+  Serial.begin(115200);
+  unsigned long serialWaitStarted=millis();while(!Serial&&millis()-serialWaitStarted<2000)delay(10);
+  delay(250);Wire.begin();
   if(!display.begin(SSD1306_SWITCHCAPVCC,0x3C)){while(true)delay(1000);}
   Serial.println("AI Usage Monitor: inicializando Wi-Fi (credenciais omitidas)");
   showOled("Iniciando Wi-Fi...");loadCredentials();configureWebRoutes();
   WiFi.mode(WIFI_STA);WiFi.setSleep(false);WiFi.setAutoReconnect(false);
-  Serial.println("[Wi-Fi] Iniciando tentativa inicial; aguardando associacao sem bloquear setup");
+  Serial.println("[Wi-Fi] Tentativa #1 via WiFi.begin; aguardando associacao sem bloquear setup");
   WiFi.begin(WIFI_SSID,WIFI_PASSWORD);
+  wifiRetryCount=1;
   logWifiStatus("tentativa inicial iniciada");
   lastWifiRetryMs=millis();
 }
