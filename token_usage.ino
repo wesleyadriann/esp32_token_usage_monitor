@@ -184,6 +184,7 @@ bool jsonObject(const String &json,const char *key,String &object) {
   String needle=String("\"")+key+"\"";int p=json.indexOf(needle);if(p<0)return false;p=json.indexOf(':',p+needle.length());if(p<0)return false;p=json.indexOf('{',p);if(p<0)return false;
   int start=p,depth=0;bool quoted=false,escape=false;for(;p<(int)json.length();p++){char c=json[p];if(quoted){if(escape)escape=false;else if(c=='\\')escape=true;else if(c=='\"')quoted=false;continue;}if(c=='\"')quoted=true;else if(c=='{')depth++;else if(c=='}'&&--depth==0){object=json.substring(start,p+1);return true;}}return false;
 }
+}
 String jwtStringClaim(const String &jwt,const char *claim) {
   int a=jwt.indexOf('.'),b=jwt.indexOf('.',a+1);if(a<0||b<0)return "";String payload=jwt.substring(a+1,b);payload.replace('-','+');payload.replace('_','/');while(payload.length()%4)payload+='=';
   unsigned char decoded[3072];size_t olen=0;if(mbedtls_base64_decode(decoded,sizeof(decoded)-1,&olen,(const unsigned char*)payload.c_str(),payload.length())!=0)return "";decoded[olen]=0;String claims=(char*)decoded,result;jsonString(claims,claim,result);return result;
@@ -344,7 +345,16 @@ String statusJson() {
   return String("{\"wifi\":")+(ready?"true":"false")+",\"ip\":\""+jsonEscape(ready?ip.toString():String(""))+"\"}";
 }
 String chatStatusJson() {
-  return String("{\"authenticated\":")+(authenticated?"true":"false")+",\"status\":\""+jsonEscape(authStatus)+"\",\"last_usage\":\""+jsonEscape(lastUsageStatus)+"\",\"poll_status\":\""+jsonEscape(usagePollStatus)+"\",\"last_poll\":\""+jsonEscape(lastSuccessfulPollMs?String(lastSuccessfulPollMs):String("0"))+"\",\"last_poll_human\":\""+jsonEscape(lastSuccessfulPollMs?String((millis()-lastSuccessfulPollMs)/1000)+"s atr\\\u00e1s":"nunca")+"\",\"poll_interval_s\":"+String(USAGE_POLL_INTERVAL_MS/1000)+"}");
+  String human = lastSuccessfulPollMs ? String((millis()-lastSuccessfulPollMs)/1000) + "s atras" : "nunca";
+  String json = "{\"authenticated\":\"";  json += (authenticated?"true":"false");
+  json += ",\"status\":\"" + jsonEscape(authStatus) + "\"";
+  json += ",\"last_usage\":\"" + jsonEscape(lastUsageStatus) + "\"";
+  json += ",\"poll_status\":\"" + jsonEscape(usagePollStatus) + "\"";
+  json += ",\"last_poll\":\"" + jsonEscape(lastSuccessfulPollMs?String(lastSuccessfulPollMs):String("0")) + "\"";
+  json += ",\"last_poll_human\":\"" + jsonEscape(human) + "\"";
+  json += ",\"poll_interval_s\":\"" + String(USAGE_POLL_INTERVAL_MS/1000) + "\"";
+  json += "}";
+  return json;
 }
 String makeAuthorizationUrl() {
   pendingVerifier=randomUrlToken(32);pendingState=randomUrlToken(32);if(!pendingVerifier.length()||!pendingState.length())return "";
