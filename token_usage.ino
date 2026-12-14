@@ -377,15 +377,15 @@ void handleNotFound(){server.send(404,"text/plain","Not found");}
 
 String pollIntervalJson() {
   static const unsigned long options[] = {30000,60000,120000,300000,600000};
-  String json="{"current":"+String(USAGE_POLL_INTERVAL_MS)+","options":[";
+  String json="{\"current\":"+String(USAGE_POLL_INTERVAL_MS)+",\"options\":[";
   for(size_t i=0;i<sizeof(options)/sizeof(options[0]);i++){if(i)json+=",";json+=String(options[i]);}
-  json+="],"min":10000,"max":3600000}";
+  json+="],\"min\":10000,\"max\":3600000}";
   return json;
 }
 
 void handleGetPollInterval(){if(!guardApi())return;sendJson(200,pollIntervalJson());}
 
-void handleSetPollInterval(){if(!guardApi(true))return;String body=server.arg("plain");unsigned long interval=0;int p=body.indexOf("interval");if(p>=0){p=body.indexOf(":",p);if(p>=0){p++;while(p<body.length()&&isspace(body[p]))p++;int end=p;while(end<body.length()&&isDigit(body[end]))end++;interval=body.substring(p,end).toULong();}}if(interval==0){sendJson(400,"{"error":"interval inválido"}");return;}savePollInterval(interval);lastUsagePollMs=0;sendJson(200,pollIntervalJson());}
+void handleSetPollInterval(){if(!guardApi(true))return;String body=server.arg("plain");unsigned long interval=0;int p=body.indexOf("interval");if(p>=0){p=body.indexOf(":",p);if(p>=0){p++;while(p<body.length()&&isspace(body[p]))p++;int end=p;while(end<body.length()&&isDigit(body[end]))end++;interval=body.substring(p,end).toInt();}}if(interval==0){sendJson(400,"{\"error\":\"interval inválido\"}");return;}savePollInterval(interval);lastUsagePollMs=0;sendJson(200,pollIntervalJson());}
 
 void configureWebRoutes() {
   const char *headers[]={"Origin","X-AI-Monitor"};server.collectHeaders(headers,2);
