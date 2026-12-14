@@ -32,7 +32,26 @@ O Serial Monitor usa **115200 baud** e mostra o status Wi-Fi, pedidos de reconex
 3. Quando o Serial Monitor informar o IP local, abra `http://<IP>/` e confirme que a interface e `/api/status` respondem. `WebServer::begin()` não retorna confirmação de `bind/listen`, então o teste HTTP é a confirmação operacional.
 4. Desligue o ponto de acesso durante a operação. O OLED deve indicar a desconexão e o estado da tentativa. Ligue-o novamente e confirme o novo IP no OLED/Serial e a resposta da interface; o IP pode mudar.
 
-A consulta de utilização e a troca do callback OAuth dependem de uma sincronização NTP confirmada. Se ela ainda não ocorreu, `/api/chatgpt/usage` e o callback respondem `503`. O callback não consome o código, `state` ou verificador nessa resposta; aguarde e reenvie a mesma URL enquanto o código ainda estiver válido.
+## Polling Automático de Utilização
+
+O firmware agora consulta periodicamente a API de utilização do ChatGPT:
+
+- **Intervalo padrão**: 60 segundos (configurável via `USAGE_POLL_INTERVAL_MS` no código).
+- **Funciona apenas** quando autenticado e com Wi-Fi conectado (IPv4 válido).
+- **Evita sobreposição**: não inicia nova consulta enquanto a anterior estiver em andamento.
+- **Estados visíveis**:
+  - `Consultando...` — requisição em andamento.
+  - `Consulta OK` — última consulta bem-sucedida.
+  - `Aguardando sincronização...` — aguardando NTP.
+  - Mensagens de erro — falhas de rede, autenticação, etc.
+- **Dados desatualizados**: se a última consulta bem-sucedida tiver mais de 3 intervalos (180s), o OLED indica "Poll: desatualizado".
+- **Botão manual** "Consultar utilização" continua funcionando e reinicia o timer do polling automático.
+
+Na interface web, a seção "Polling Automático" mostra:
+- Status atual do polling
+- Última consulta (human-readable)
+- Intervalo configurado
+- Contagem regressiva para a próxima consulta automática
 
 ## Segurança e limitações
 

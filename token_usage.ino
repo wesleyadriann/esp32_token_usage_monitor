@@ -45,8 +45,11 @@ unsigned long lastOledUpdate = 0;
 static const unsigned long WIFI_RETRY_INITIAL_MS = 5000;
 static const unsigned long WIFI_RETRY_MAX_MS = 30000;
 static const unsigned long WIFI_CONNECT_TIMEOUT_MS = 60000;
+static const unsigned long USAGE_POLL_INTERVAL_MS = 60000;
 unsigned long wifiRetryDelayMs = WIFI_RETRY_INITIAL_MS;
 unsigned long lastWifiRetryMs = 0;
+unsigned long lastUsagePollMs = 0;
+unsigned long lastSuccessfulPollMs = 0;
 unsigned long wifiAttemptStartedMs = 0;
 unsigned long wifiPendingIpSinceMs = 0;
 unsigned long ipBannerUntilMs = 0;
@@ -58,6 +61,8 @@ bool wifiAttemptInProgress = false;
 bool wifiPendingIpObserved = false;
 bool wifiDhcpTimeoutReleased = false;
 bool wifiLastRequestRejected = false;
+bool usagePollInProgress = false;
+String usagePollStatus = "Nunca consultado";
 uint32_t wifiRetryCount = 0;
 IPAddress lastDisplayedIp;
 bool hasLastDisplayedIp = false;
@@ -227,14 +232,14 @@ bool refreshAccess(String &error) {
 }
 bool ensureFresh(String &error) {if(!authenticated||!accessToken.length()){error="Conta não autenticada";return false;}if(refreshToken.length()&&tokenExpiresAt&&time(nullptr)>tokenExpiresAt-120)return refreshAccess(error);return true;}
 bool fetchUsage(String &error) {
-  if(!clockReady()){error="Aguardando sincronizacao do relogio via NTP";lastUsageStatus=error;return false;}
+  if(!clockReady()){error="Aguardando sincronizacao do relogio via NTP";lastUsageStatus=error;usagePollStatus=error;return false;}
   if(!ensureFresh(error))return false;String response;int status=0;
-  if(!httpsRequest(USAGE_URL,"GET","",accessToken,response,status)){error="Falha TLS/rede na consulta";lastUsageStatus=error;return false;}
+  if(!httpsRequest(USAGE_URL,"GET","",accessToken,response,status)){error="Falha TLS/rede na consulta";lastUsageStatus=error;usagePollStatus=error;return false;}
   if(status==401&&refreshToken.length()){if(!refreshAccess(error))return false;if(!httpsRequest(USAGE_URL,"GET","",accessToken,response,status)){error="Falha TLS/rede após renovar";return false;}}
-  if(status<200||status>=300){error=status==401?"Sessão expirada; reconecte a conta":"Consulta recusada (HTTP "+String(status)+")";lastUsageStatus=error;return false;}
-  String rate;if(!jsonObject(response,"rate_limit",rate)){error="Resposta sem rate_limit reconhecível";lastUsageStatus=error;return false;}
+  if(status<200||status>=300){error=status==401?"Sessão expirada; reconecte a conta":"Consulta recusada (HTTP "+String(status)+")";lastUsageStatus=error;usagePollStatus=error;return false;}
+  String rate;if(!jsonObject(response,"rate_limit",rate)){error="Resposta sem rate_limit reconhecível";lastUsageStatus=error;usagePollStatus=error;return false;}
   usageJson=rate;struct tm now;if(getLocalTime(&now,10)){char buf[32];strftime(buf,sizeof(buf),"%Y-%m-%d %H:%M:%S UTC",&now);lastUpdated=buf;}else lastUpdated="Horário indisponível";
-  lastUsageStatus="Consulta OK";return true;
+  lastUsageStatus="Consulta OK";usagePollStatus="Consulta OK";lastSuccessfulPollMs=millis();return true;
 }
 
 bool parseWindow(const String &json,const char *key,double &percent,long &resetIn,long &duration,bool &hasDuration,bool &found) {
@@ -271,6 +276,11 @@ void displayUsageOled() {
   displayWindowLine("secondary_window","S",line,sizeof(line));display.println(line);
   if(lastUpdated.length()>=19){display.print("Atual ");display.print(lastUpdated.substring(11,19));display.println(" UTC");}
   else display.println("Aguardando consulta");
+  // Polling status
+  if(usagePollInProgress)display.println("Poll: carregando...");
+  else if(lastSuccessfulPollMs==0)display.println("Poll: nunca");
+  else if(millis()-lastSuccessfulPollMs>USAGE_POLL_INTERVAL_MS*3)display.println("Poll: desatualizado");
+  else display.println("Poll: atualizado");
   display.display();
 }
 void displayIpBannerOled() {
@@ -453,6 +463,24 @@ void serviceWiFiAndServer() {
   }
 }
 
+
+void pollUsageIfNeeded() {
+  if(!authenticated||usagePollInProgress)return;
+  const bool wifiConnected = WiFi.status()==WL_CONNECTED && WiFi.localIP()!=IPAddress(0,0,0,0);
+  if(!wifiConnected)return;
+  if(millis()-lastUsagePollMs>=USAGE_POLL_INTERVAL_MS) {
+    lastUsagePollMs=millis();
+    usagePollInProgress=true;
+    usagePollStatus="Consultando...";
+    String error;
+    if(fetchUsage(error)) {
+      usagePollInProgress=false;
+    } else {
+      usagePollInProgress=false;
+    }
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   unsigned long serialWaitStarted=millis();while(!Serial&&millis()-serialWaitStarted<2000)delay(10);
@@ -473,6 +501,7 @@ void setup() {
 void loop() {
   serviceWiFiAndServer();
   if(webServerBeginCalled)server.handleClient();
+  pollUsageIfNeeded();
   updateOled();
   delay(5);
 }
