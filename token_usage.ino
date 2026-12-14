@@ -204,9 +204,11 @@ void persistCredentials() {
 void clearCredentials() {
   accessToken="";refreshToken="";accountId="";tokenExpiresAt=0;authenticated=false;
   preferences.begin("chatgpt",false);preferences.clear();preferences.end();authStatus="Desconectado";usageJson="";lastUpdated="";lastUsageStatus="Ainda não consultado";
+  // Não limpa o intervalo de polling (namespace separado)
 }
 void loadCredentials() {
-  preferences.begin("chatgpt",true);accessToken=preferences.getString("access","");refreshToken=preferences.getString("refresh","");accountId=preferences.getString("account","");tokenExpiresAt=(time_t)preferences.getULong64("expires",0);USAGE_POLL_INTERVAL_MS=preferences.getULong64("poll_interval",USAGE_POLL_INTERVAL_DEFAULT_MS);preferences.end();
+  preferences.begin("chatgpt",true);accessToken=preferences.getString("access","");refreshToken=preferences.getString("refresh","");accountId=preferences.getString("account","");tokenExpiresAt=(time_t)preferences.getULong64("expires",0);preferences.end();
+  preferences.begin("chatgpt_cfg",true);USAGE_POLL_INTERVAL_MS=preferences.getULong64("poll_interval",USAGE_POLL_INTERVAL_DEFAULT_MS);preferences.end();
   authenticated=accessToken.length()>0;authStatus=authenticated?"Autenticado":"Desconectado";if(authenticated)deriveTokenClaims();
 }
 
@@ -214,7 +216,7 @@ void savePollInterval(unsigned long intervalMs) {
   if(intervalMs < 10000) intervalMs = 10000; // min 10s
   if(intervalMs > 3600000) intervalMs = 3600000; // max 1h
   USAGE_POLL_INTERVAL_MS = intervalMs;
-  preferences.begin("chatgpt",false);preferences.putULong64("poll_interval",intervalMs);preferences.end();
+  preferences.begin("chatgpt_cfg",false);preferences.putULong64("poll_interval",intervalMs);preferences.end();
 }
 
 bool httpsRequest(const char *url,const String &method,const String &body,const String &bearer,String &response,int &status) {
@@ -240,11 +242,19 @@ bool refreshAccess(String &error) {
 }
 bool ensureFresh(String &error) {if(!authenticated||!accessToken.length()){error="Conta não autenticada";return false;}if(refreshToken.length()&&tokenExpiresAt&&time(nullptr)>tokenExpiresAt-120)return refreshAccess(error);return true;}
 bool fetchUsage(String &error) {
-  if(!clockReady()){error="Aguardando sincronizacao do relogio via NTP";lastUsageStatus=error;usagePollStatus=error;return false;}
+  if(!clockReady()){error="Aguardando sincronização do relógio via NTP";lastUsageStatus=error;usagePollStatus=error;return false;}
   if(!ensureFresh(error))return false;String response;int status=0;
   if(!httpsRequest(USAGE_URL,"GET","",accessToken,response,status)){error="Falha TLS/rede na consulta";lastUsageStatus=error;usagePollStatus=error;return false;}
-  if(status==401&&refreshToken.length()){if(!refreshAccess(error))return false;if(!httpsRequest(USAGE_URL,"GET","",accessToken,response,status)){error="Falha TLS/rede após renovar";return false;}}
-  if(status<200||status>=300){error=status==401?"Sessão expirada; reconecte a conta":"Consulta recusada (HTTP "+String(status)+")";lastUsageStatus=error;usagePollStatus=error;return false;}
+  if(status==401&&refreshToken.length()){
+    if(!refreshAccess(error)){usagePollStatus=error;return false;}
+    if(!httpsRequest(USAGE_URL,"GET","",accessToken,response,status)){
+      error="Falha TLS/rede após renovar";lastUsageStatus=error;usagePollStatus=error;return false;
+    }
+  }
+  if(status<200||status>=300){
+    error=status==401?"Sessão expirada; reconecte a conta":"Consulta recusada (HTTP "+String(status)+")";
+    lastUsageStatus=error;usagePollStatus=error;return false;
+  }
   String rate;if(!jsonObject(response,"rate_limit",rate)){error="Resposta sem rate_limit reconhecível";lastUsageStatus=error;usagePollStatus=error;return false;}
   usageJson=rate;struct tm now;if(getLocalTime(&now,10)){char buf[32];strftime(buf,sizeof(buf),"%Y-%m-%d %H:%M:%S BRT",&now);lastUpdated=buf;}else lastUpdated="Horário indisponível";
   lastUsageStatus="Consulta OK";usagePollStatus="Consulta OK";lastSuccessfulPollMs=millis();return true;
@@ -282,13 +292,16 @@ void displayUsageOled() {
   else display.println("CHATGPT OK");
   char line[22];displayWindowLine("primary_window","P",line,sizeof(line));display.println(line);
   displayWindowLine("secondary_window","S",line,sizeof(line));display.println(line);
-  if(lastUpdated.length()>=19){display.print("Atual ");display.print(lastUpdated.substring(11,19));display.println(" BRT");}
-  else display.println("Aguardando consulta");
-  // Polling status
-  if(usagePollInProgress)display.println("Poll: carregando...");
+  // Linha 4: timestamp + polling status (combined to fit 32px)
+  if(lastUpdated.length()>=19){
+    display.print("Atual ");display.print(lastUpdated.substring(11,19));display.print(" BRT ");
+  } else {
+    display.print("Aguardando consulta ");
+  }
+  if(usagePollInProgress)display.println("Poll...");
   else if(lastSuccessfulPollMs==0)display.println("Poll: nunca");
-  else if(millis()-lastSuccessfulPollMs>USAGE_POLL_INTERVAL_MS*3)display.println("Poll: desatualizado");
-  else display.println("Poll: atualizado");
+  else if(millis()-lastSuccessfulPollMs>USAGE_POLL_INTERVAL_MS*3)display.println("Poll: old");
+  else display.println("Poll: ok");
   display.display();
 }
 void displayIpBannerOled() {
@@ -331,7 +344,7 @@ String statusJson() {
   return String("{\"wifi\":")+(ready?"true":"false")+",\"ip\":\""+jsonEscape(ready?ip.toString():String(""))+"\"}";
 }
 String chatStatusJson() {
-  return String("{\"authenticated\":")+(authenticated?"true":"false")+",\"status\":\""+jsonEscape(authStatus)+"\",\"last_usage\":\""+jsonEscape(lastUsageStatus)+"\"}";
+  return String("{\"authenticated\":")+(authenticated?"true":"false")+",\"status\":\""+jsonEscape(authStatus)+"\",\"last_usage\":\""+jsonEscape(lastUsageStatus)+"\",\"poll_status\":\""+jsonEscape(usagePollStatus)+"\",\"last_poll\":\""+jsonEscape(lastSuccessfulPollMs?String(lastSuccessfulPollMs):String("0"))+"\",\"last_poll_human\":\""+jsonEscape(lastSuccessfulPollMs?String((millis()-lastSuccessfulPollMs)/1000)+"s atr\\\u00e1s":"nunca")+"\",\"poll_interval_s\":"+String(USAGE_POLL_INTERVAL_MS/1000)+"}");
 }
 String makeAuthorizationUrl() {
   pendingVerifier=randomUrlToken(32);pendingState=randomUrlToken(32);if(!pendingVerifier.length()||!pendingState.length())return "";
@@ -385,7 +398,7 @@ String pollIntervalJson() {
 
 void handleGetPollInterval(){if(!guardApi())return;sendJson(200,pollIntervalJson());}
 
-void handleSetPollInterval(){if(!guardApi(true))return;String body=server.arg("plain");unsigned long interval=0;int p=body.indexOf("interval");if(p>=0){p=body.indexOf(":",p);if(p>=0){p++;while(p<body.length()&&isspace(body[p]))p++;int end=p;while(end<body.length()&&isDigit(body[end]))end++;interval=body.substring(p,end).toInt();}}if(interval==0){sendJson(400,"{\"error\":\"interval inválido\"}");return;}savePollInterval(interval);lastUsagePollMs=0;sendJson(200,pollIntervalJson());}
+void handleSetPollInterval(){if(!guardApi(true))return;String intervalStr=server.arg("interval");unsigned long interval=intervalStr.toInt();if(interval==0){sendJson(400,"{\"error\":\"intervalo inválido\"}");return;}savePollInterval(interval);lastUsagePollMs=0;sendJson(200,pollIntervalJson());}
 
 void configureWebRoutes() {
   const char *headers[]={"Origin","X-AI-Monitor"};server.collectHeaders(headers,2);
@@ -495,9 +508,16 @@ void pollUsageTask(void *parameter) {
         usagePollInProgress=true;
         usagePollStatus="Consultando...";
         lastUsagePollMs=millis();
+        // Atualiza OLED imediatamente para mostrar "carregando..."
+        updateOled();
         String error;
-        fetchUsage(error); // result updates usagePollInProgress, usagePollStatus, lastSuccessfulPollMs
+        bool ok = fetchUsage(error);
         usagePollInProgress=false;
+        if(!ok && error.startsWith("Sessão expirada")) {
+          // Sessão expirada no polling automático - limpar credenciais
+          clearCredentials();
+          authStatus="Erro: sessão expirada";
+        }
       }
     }
     vTaskDelay(pdMS_TO_TICKS(5000)); // check every 5s
