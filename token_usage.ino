@@ -486,21 +486,27 @@ void serviceWiFiAndServer() {
 }
 
 
-void pollUsageIfNeeded() {
-  if(!authenticated||usagePollInProgress)return;
-  const bool wifiConnected = WiFi.status()==WL_CONNECTED && WiFi.localIP()!=IPAddress(0,0,0,0);
-  if(!wifiConnected)return;
-  if(millis()-lastUsagePollMs>=USAGE_POLL_INTERVAL_MS) {
-    lastUsagePollMs=millis();
-    usagePollInProgress=true;
-    usagePollStatus="Consultando...";
-    String error;
-    if(fetchUsage(error)) {
-      usagePollInProgress=false;
-    } else {
-      usagePollInProgress=false;
+// FreeRTOS task for non-blocking usage polling
+void pollUsageTask(void *parameter) {
+  for(;;) {
+    if(authenticated && !usagePollInProgress) {
+      const bool wifiConnected = WiFi.status()==WL_CONNECTED && WiFi.localIP()!=IPAddress(0,0,0,0);
+      if(wifiConnected && millis()-lastUsagePollMs>=USAGE_POLL_INTERVAL_MS) {
+        usagePollInProgress=true;
+        usagePollStatus="Consultando...";
+        lastUsagePollMs=millis();
+        String error;
+        fetchUsage(error); // result updates usagePollInProgress, usagePollStatus, lastSuccessfulPollMs
+        usagePollInProgress=false;
+      }
     }
+    vTaskDelay(pdMS_TO_TICKS(5000)); // check every 5s
   }
+}
+
+// Keep a stub for compatibility (no-op, actual work in task)
+void pollUsageIfNeeded() {
+  // Polling now runs in FreeRTOS task
 }
 
 void setup() {
@@ -519,11 +525,14 @@ void setup() {
   wifiAttemptInProgress=true;
   logWifiStatus("tentativa inicial iniciada");
   lastWifiRetryMs=millis();
+  
+  // Create polling task
+  xTaskCreateUniversal(pollUsageTask, "pollUsage", 8192, NULL, 1, NULL, CONFIG_ARDUINO_RUNNING_CORE);
+  Serial.println("[Sistema] Task de polling de uso iniciada");
 }
 void loop() {
   serviceWiFiAndServer();
   if(webServerBeginCalled)server.handleClient();
-  pollUsageIfNeeded();
   updateOled();
   delay(5);
 }
