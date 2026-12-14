@@ -45,7 +45,8 @@ unsigned long lastOledUpdate = 0;
 static const unsigned long WIFI_RETRY_INITIAL_MS = 5000;
 static const unsigned long WIFI_RETRY_MAX_MS = 30000;
 static const unsigned long WIFI_CONNECT_TIMEOUT_MS = 60000;
-static const unsigned long USAGE_POLL_INTERVAL_MS = 60000;
+static const unsigned long USAGE_POLL_INTERVAL_DEFAULT_MS = 60000;
+unsigned long USAGE_POLL_INTERVAL_MS = USAGE_POLL_INTERVAL_DEFAULT_MS;
 unsigned long wifiRetryDelayMs = WIFI_RETRY_INITIAL_MS;
 unsigned long lastWifiRetryMs = 0;
 unsigned long lastUsagePollMs = 0;
@@ -205,8 +206,15 @@ void clearCredentials() {
   preferences.begin("chatgpt",false);preferences.clear();preferences.end();authStatus="Desconectado";usageJson="";lastUpdated="";lastUsageStatus="Ainda não consultado";
 }
 void loadCredentials() {
-  preferences.begin("chatgpt",true);accessToken=preferences.getString("access","");refreshToken=preferences.getString("refresh","");accountId=preferences.getString("account","");tokenExpiresAt=(time_t)preferences.getULong64("expires",0);preferences.end();
+  preferences.begin("chatgpt",true);accessToken=preferences.getString("access","");refreshToken=preferences.getString("refresh","");accountId=preferences.getString("account","");tokenExpiresAt=(time_t)preferences.getULong64("expires",0);USAGE_POLL_INTERVAL_MS=preferences.getULong64("poll_interval",USAGE_POLL_INTERVAL_DEFAULT_MS);preferences.end();
   authenticated=accessToken.length()>0;authStatus=authenticated?"Autenticado":"Desconectado";if(authenticated)deriveTokenClaims();
+}
+
+void savePollInterval(unsigned long intervalMs) {
+  if(intervalMs < 10000) intervalMs = 10000; // min 10s
+  if(intervalMs > 3600000) intervalMs = 3600000; // max 1h
+  USAGE_POLL_INTERVAL_MS = intervalMs;
+  preferences.begin("chatgpt",false);preferences.putULong64("poll_interval",intervalMs);preferences.end();
 }
 
 bool httpsRequest(const char *url,const String &method,const String &body,const String &bearer,String &response,int &status) {
@@ -367,10 +375,24 @@ void handleUsage(){if(!guardApi())return;String error;if(!fetchUsage(error)){if(
 }
 void handleNotFound(){server.send(404,"text/plain","Not found");}
 
+String pollIntervalJson() {
+  static const unsigned long options[] = {30000,60000,120000,300000,600000};
+  String json="{"current":"+String(USAGE_POLL_INTERVAL_MS)+","options":[";
+  for(size_t i=0;i<sizeof(options)/sizeof(options[0]);i++){if(i)json+=",";json+=String(options[i]);}
+  json+="],"min":10000,"max":3600000}";
+  return json;
+}
+
+void handleGetPollInterval(){if(!guardApi())return;sendJson(200,pollIntervalJson());}
+
+void handleSetPollInterval(){if(!guardApi(true))return;String body=server.arg("plain");unsigned long interval=0;int p=body.indexOf("interval");if(p>=0){p=body.indexOf(":",p);if(p>=0){p++;while(p<body.length()&&isspace(body[p]))p++;int end=p;while(end<body.length()&&isDigit(body[end]))end++;interval=body.substring(p,end).toULong();}}if(interval==0){sendJson(400,"{"error":"interval inválido"}");return;}savePollInterval(interval);lastUsagePollMs=0;sendJson(200,pollIntervalJson());}
+
 void configureWebRoutes() {
   const char *headers[]={"Origin","X-AI-Monitor"};server.collectHeaders(headers,2);
   server.on("/",HTTP_GET,handleRoot);server.on("/api/status",HTTP_GET,handleStatus);server.on("/api/chatgpt/status",HTTP_GET,handleChatStatus);
-  server.on("/api/chatgpt/connect",HTTP_POST,handleConnect);server.on("/api/chatgpt/callback",HTTP_POST,handleCallback);server.on("/api/chatgpt/disconnect",HTTP_POST,handleDisconnect);server.on("/api/chatgpt/usage",HTTP_GET,handleUsage);server.onNotFound(handleNotFound);
+  server.on("/api/chatgpt/connect",HTTP_POST,handleConnect);server.on("/api/chatgpt/callback",HTTP_POST,handleCallback);server.on("/api/chatgpt/disconnect",HTTP_POST,handleDisconnect);server.on("/api/chatgpt/usage",HTTP_GET,handleUsage);
+  server.on("/api/chatgpt/poll-interval",HTTP_GET,handleGetPollInterval);server.on("/api/chatgpt/poll-interval",HTTP_POST,handleSetPollInterval);
+  server.onNotFound(handleNotFound);
 }
 
 void serviceWiFiAndServer() {
