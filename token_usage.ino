@@ -246,7 +246,7 @@ bool fetchUsage(String &error) {
   if(status==401&&refreshToken.length()){if(!refreshAccess(error))return false;if(!httpsRequest(USAGE_URL,"GET","",accessToken,response,status)){error="Falha TLS/rede após renovar";return false;}}
   if(status<200||status>=300){error=status==401?"Sessão expirada; reconecte a conta":"Consulta recusada (HTTP "+String(status)+")";lastUsageStatus=error;usagePollStatus=error;return false;}
   String rate;if(!jsonObject(response,"rate_limit",rate)){error="Resposta sem rate_limit reconhecível";lastUsageStatus=error;usagePollStatus=error;return false;}
-  usageJson=rate;struct tm now;if(getLocalTime(&now,10)){char buf[32];strftime(buf,sizeof(buf),"%Y-%m-%d %H:%M:%S UTC",&now);lastUpdated=buf;}else lastUpdated="Horário indisponível";
+  usageJson=rate;struct tm now;if(getLocalTime(&now,10)){char buf[32];strftime(buf,sizeof(buf),"%Y-%m-%d %H:%M:%S BRT",&now);lastUpdated=buf;}else lastUpdated="Horário indisponível";
   lastUsageStatus="Consulta OK";usagePollStatus="Consulta OK";lastSuccessfulPollMs=millis();return true;
 }
 
@@ -282,7 +282,7 @@ void displayUsageOled() {
   else display.println("CHATGPT OK");
   char line[22];displayWindowLine("primary_window","P",line,sizeof(line));display.println(line);
   displayWindowLine("secondary_window","S",line,sizeof(line));display.println(line);
-  if(lastUpdated.length()>=19){display.print("Atual ");display.print(lastUpdated.substring(11,19));display.println(" UTC");}
+  if(lastUpdated.length()>=19){display.print("Atual ");display.print(lastUpdated.substring(11,19));display.println(" BRT");}
   else display.println("Aguardando consulta");
   // Polling status
   if(usagePollInProgress)display.println("Poll: carregando...");
