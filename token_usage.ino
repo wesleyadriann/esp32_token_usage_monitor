@@ -446,7 +446,7 @@ void handleUsage(){
   doc["poll_stale"]=false;doc["last_poll"]=lastSuccessfulPollAt?(uint64_t)lastSuccessfulPollAt*1000ULL:0ULL;
   doc["last_poll_human"]=lastSuccessfulPollAt?String((long)(time(nullptr)-lastSuccessfulPollAt))+"s atras":"nunca";
   doc["poll_interval_s"]=USAGE_POLL_INTERVAL_MS/1000;
-  JsonObject root=doc.to<JsonObject>();addWindowJson(root,"primary","primary_window");addWindowJson(root,"secondary","secondary_window");
+  JsonObject root=doc.as<JsonObject>();addWindowJson(root,"primary","primary_window");addWindowJson(root,"secondary","secondary_window");
   sendJson(200,serializeJsonDoc(doc));
 }
 void handleNotFound(){server.send(404,"text/plain","Not found");}
