@@ -576,7 +576,7 @@ void pollUsageTask(void *parameter) {
           String error;
           bool ok = fetchUsage(error);
           usagePollInProgress=false;
-          if(!ok && error.startsWith("Sessão expirada")) {
+        if(!ok && (error.startsWith("Sessão expirada") || error.startsWith("Renovação recusada"))) {
             // Sessão expirada no polling automático - limpar credenciais
             clearCredentials();
             authStatus="Erro: sessão expirada";
