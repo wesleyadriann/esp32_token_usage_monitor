@@ -1,4 +1,4 @@
-# AGENTS.md
+rdui# AGENTS.md
 
 Guidance for AI agents and contributors working on **ESP32 Token Usage Monitor**.
 
