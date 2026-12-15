@@ -485,7 +485,7 @@ void serviceWiFiAndServer() {
     wifiLastRequestRejected=false;
     wifiPendingIpObserved=false;
     wifiDhcpTimeoutReleased=false;
-    if(!timeServiceConfigured){sntp_set_time_sync_notification_cb(onNtpTimeSync);configTime(0,0,"pool.ntp.org","time.nist.gov");timeServiceConfigured=true;Serial.printf("[%lu ms] Sincronizacao NTP iniciada\n",millis());}
+    if(!timeServiceConfigured){sntp_set_time_sync_notification_cb(onNtpTimeSync);configTime(-3*3600,0,"pool.ntp.org","time.nist.gov");timeServiceConfigured=true;Serial.printf("[%lu ms] Sincronizacao NTP iniciada (BRT UTC-3)\n",millis());}
     noteUsableIp(!wasWifiConnected);
     if(!webServerBeginCalled){server.begin();webServerBeginCalled=true;Serial.printf("[%lu ms] server.begin() chamado; confirme acesso HTTP em /api/status\n",millis());}
     wasWifiConnected=true;
@@ -567,18 +567,21 @@ void pollUsageTask(void *parameter) {
     if(authenticated && !usagePollInProgress) {
       const bool wifiConnected = WiFi.status()==WL_CONNECTED && WiFi.localIP()!=IPAddress(0,0,0,0);
       if(wifiConnected && millis()-lastUsagePollMs>=USAGE_POLL_INTERVAL_MS) {
-        usagePollInProgress=true;
-        usagePollStatus="Consultando...";
-        lastUsagePollMs=millis();
-        // Atualiza OLED imediatamente para mostrar "carregando..."
-        updateOled();
-        String error;
-        bool ok = fetchUsage(error);
-        usagePollInProgress=false;
-        if(!ok && error.startsWith("Sessão expirada")) {
-          // Sessão expirada no polling automático - limpar credenciais
-          clearCredentials();
-          authStatus="Erro: sessão expirada";
+        if(usageFetchMutex && xSemaphoreTake(usageFetchMutex, pdMS_TO_TICKS(1000))==pdTRUE) {
+          usagePollInProgress=true;
+          usagePollStatus="Consultando...";
+          lastUsagePollMs=millis();
+          // Atualiza OLED imediatamente para mostrar "carregando..."
+          updateOled();
+          String error;
+          bool ok = fetchUsage(error);
+          usagePollInProgress=false;
+          if(!ok && error.startsWith("Sessão expirada")) {
+            // Sessão expirada no polling automático - limpar credenciais
+            clearCredentials();
+            authStatus="Erro: sessão expirada";
+          }
+          xSemaphoreGive(usageFetchMutex);
         }
       }
     }
@@ -611,6 +614,12 @@ void setup() {
   // Create polling task
   xTaskCreateUniversal(pollUsageTask, "pollUsage", 8192, NULL, 1, NULL, CONFIG_ARDUINO_RUNNING_CORE);
   Serial.println("[Sistema] Task de polling de uso iniciada");
+  
+  // Initialize mutex for usage fetch
+  usageFetchMutex = xSemaphoreCreateMutex();
+  if(!usageFetchMutex) {
+    Serial.println("[ERRO] Falha ao criar mutex de uso");
+  }
 }
 void loop() {
   serviceWiFiAndServer();

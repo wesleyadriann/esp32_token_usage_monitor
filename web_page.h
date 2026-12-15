@@ -28,5 +28,5 @@ $('disconnect').onclick=async()=>{try{await api('/api/chatgpt/disconnect','POST'
 status();loadPollInterval();setInterval(status,10000);
 const pollIntervalSelect=$('pollIntervalSelect');
 let prevPollInterval=pollIntervalSelect.value;
-pollIntervalSelect.addEventListener('change',async function(){try{await api('/api/chatgpt/poll-interval','POST','interval='+this.value);$('message').textContent='Intervalo atualizado para '+(this.value/1000)+'s';await status();}catch(e){$('message').textContent=e.message;this.value=prevPollInterval;}});
+pollIntervalSelect.addEventListener('change',async function(){const newValue=this.value;try{await api('/api/chatgpt/poll-interval','POST','interval='+newValue);$('message').textContent='Intervalo atualizado para '+(newValue/1000)+'s';prevPollInterval=newValue;await status();}catch(e){$('message').textContent=e.message;this.value=prevPollInterval;}});
 </script></body></html>)HTML";

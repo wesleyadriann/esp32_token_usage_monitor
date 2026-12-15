@@ -19,7 +19,7 @@ const char *WIFI_SSID = "SEU_WIFI";
 const char *WIFI_PASSWORD = "SENHA_WIFI";
 ```
 
-Instale as bibliotecas **Adafruit SSD1306** e **Adafruit GFX** pela Arduino IDE. `WebServer`, `Preferences`, Wi-Fi e mbedTLS são fornecidos pelo core Arduino para ESP32.
+Instale as bibliotecas **Adafruit SSD1306**, **Adafruit GFX** e **ArduinoJson 7** pela Arduino IDE. A ArduinoJson faz o parsing das requisições e a serialização das respostas JSON. `WebServer`, `Preferences`, Wi-Fi e mbedTLS são fornecidos pelo core Arduino para ESP32.
 
 Selecione a placa ESP32-C3, compile e grave `token_usage.ino`. Quando o Wi-Fi obtiver um IPv4 utilizável, o ESP32 chama `server.begin()` para a interface HTTP na porta **80**; abra `http://<IP-do-ESP32>/` em um dispositivo na mesma rede local. O OLED mostra o IPv4 atual por cinco segundos após conexão/reconexão, e o Serial Monitor também registra mudanças de IP. Consulte `/api/status` para confirmar que a interface está respondendo.
 
