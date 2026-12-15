@@ -4,6 +4,7 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
+#include <ArduinoJson.h>
 #include <WebServer.h>
 #include <Preferences.h>
 #include <Wire.h>
@@ -12,6 +13,9 @@
 #include <time.h>
 #include <esp_system.h>
 #include <esp_sntp.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <freertos/semphr.h>
 #include <mbedtls/sha256.h>
 #include <mbedtls/base64.h>
 #include "secrets.h"
@@ -34,6 +38,7 @@ static const char *USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 
 String accessToken, refreshToken, accountId;
 time_t tokenExpiresAt = 0;
+time_t lastSuccessfulPollAt = 0;
 String pendingVerifier, pendingState;
 String lastConsumedCodeDigest;
 bool authenticated = false;
@@ -64,6 +69,7 @@ bool wifiDhcpTimeoutReleased = false;
 bool wifiLastRequestRejected = false;
 bool usagePollInProgress = false;
 String usagePollStatus = "Nunca consultado";
+SemaphoreHandle_t usageFetchMutex = nullptr;
 uint32_t wifiRetryCount = 0;
 IPAddress lastDisplayedIp;
 bool hasLastDisplayedIp = false;
@@ -134,12 +140,17 @@ void showOled(const char *line1, const char *line2 = "") {
   display.setCursor(0, 2); display.println(line1); display.println(line2); display.display();
 }
 
-String jsonEscape(const String &s) {
-  String out; out.reserve(s.length()+8);
-  for (size_t i=0;i<s.length();i++) { char c=s[i]; if(c=='"'||c=='\\'){out+='\\';out+=c;} else if(c=='\n')out+="\\n"; else if(c=='\r')out+="\\r"; else if((uint8_t)c>=0x20)out+=c; }
-  return out;
-}
 void sendJson(int code, const String &body) { server.sendHeader("Cache-Control","no-store"); server.send(code,"application/json; charset=utf-8",body); }
+String serializeJsonDoc(JsonDocument &doc) {
+  String body;
+  serializeJson(doc,body);
+  return body;
+}
+void sendJsonError(int code,const String &message) {
+  JsonDocument doc;
+  doc["error"]=message;
+  sendJson(code,serializeJsonDoc(doc));
+}
 bool localClient() {
   IPAddress remote=server.client().remoteIP(), ip=WiFi.localIP(), mask=WiFi.subnetMask();
   uint32_t r=(uint32_t)remote, i=(uint32_t)ip, m=(uint32_t)mask;
@@ -150,8 +161,8 @@ bool postIsSameOrigin() {
   return server.header("Origin")==expected && server.header("X-AI-Monitor")=="1";
 }
 bool guardApi(bool post=false) {
-  if(!localClient()){sendJson(403,"{\"error\":\"Acesso permitido somente na rede local\"}");return false;}
-  if(post&&!postIsSameOrigin()){sendJson(403,"{\"error\":\"Origem da requisicao recusada\"}");return false;}
+  if(!localClient()){sendJsonError(403,"Acesso permitido somente na rede local");return false;}
+  if(post&&!postIsSameOrigin()){sendJsonError(403,"Origem da requisicao recusada");return false;}
   return true;
 }
 
@@ -172,18 +183,29 @@ String queryValue(const String &query,const String &name) {
   int p=0;while(p<(int)query.length()){int end=query.indexOf('&',p);if(end<0)end=query.length();int eq=query.indexOf('=',p);if(eq>=0&&eq<end&&query.substring(p,eq)==name)return urlDecode(query.substring(eq+1,end));p=end+1;}return "";
 }
 bool jsonString(const String &json,const char *key,String &value) {
-  String needle=String("\"")+key+"\"";int p=json.indexOf(needle);if(p<0)return false;p=json.indexOf(':',p+needle.length());if(p<0)return false;p++;
-  while(p<(int)json.length()&&isspace(json[p]))p++;if(p>=(int)json.length()||json[p]!='\"')return false;p++;
-  value="";while(p<(int)json.length()){char c=json[p++];if(c=='\"')return true;if(c=='\\'&&p<(int)json.length()){char e=json[p++];if(e=='n')value+='\n';else if(e=='r')value+='\r';else if(e=='t')value+='\t';else value+=e;}else value+=c;}return false;
+  JsonDocument doc;
+  if(deserializeJson(doc,json)!=DeserializationError::Ok)return false;
+  JsonVariantConst field=doc[key];
+  if(!field.is<const char*>())return false;
+  value=field.as<const char*>();
+  return true;
 }
 bool jsonNumber(const String &json,const char *key,double &value) {
-  String needle=String("\"")+key+"\"";int p=json.indexOf(needle);if(p<0)return false;p=json.indexOf(':',p+needle.length());if(p<0)return false;p++;
-  while(p<(int)json.length()&&isspace(json[p]))p++;int end=p;while(end<(int)json.length()&&(isDigit(json[end])||json[end]=='-'||json[end]=='+'||json[end]=='.'||json[end]=='e'||json[end]=='E'))end++;if(end==p)return false;value=json.substring(p,end).toDouble();return true;
+  JsonDocument doc;
+  if(deserializeJson(doc,json)!=DeserializationError::Ok)return false;
+  JsonVariantConst field=doc[key];
+  if(field.isNull()||!field.is<double>())return false;
+  value=field.as<double>();
+  return true;
 }
 bool jsonObject(const String &json,const char *key,String &object) {
-  String needle=String("\"")+key+"\"";int p=json.indexOf(needle);if(p<0)return false;p=json.indexOf(':',p+needle.length());if(p<0)return false;p=json.indexOf('{',p);if(p<0)return false;
-  int start=p,depth=0;bool quoted=false,escape=false;for(;p<(int)json.length();p++){char c=json[p];if(quoted){if(escape)escape=false;else if(c=='\\')escape=true;else if(c=='\"')quoted=false;continue;}if(c=='\"')quoted=true;else if(c=='{')depth++;else if(c=='}'&&--depth==0){object=json.substring(start,p+1);return true;}}return false;
-}
+  JsonDocument doc;
+  if(deserializeJson(doc,json)!=DeserializationError::Ok)return false;
+  JsonVariantConst field=doc[key];
+  if(!field.is<JsonObjectConst>())return false;
+  object="";
+  serializeJson(field,object);
+  return object.length()>0;
 }
 String jwtStringClaim(const String &jwt,const char *claim) {
   int a=jwt.indexOf('.'),b=jwt.indexOf('.',a+1);if(a<0||b<0)return "";String payload=jwt.substring(a+1,b);payload.replace('-','+');payload.replace('_','/');while(payload.length()%4)payload+='=';
@@ -205,6 +227,7 @@ void persistCredentials() {
 void clearCredentials() {
   accessToken="";refreshToken="";accountId="";tokenExpiresAt=0;authenticated=false;
   preferences.begin("chatgpt",false);preferences.clear();preferences.end();authStatus="Desconectado";usageJson="";lastUpdated="";lastUsageStatus="Ainda não consultado";
+  usagePollStatus="Nunca consultado";lastSuccessfulPollMs=0;lastSuccessfulPollAt=0;lastUsagePollMs=0;
   // Não limpa o intervalo de polling (namespace separado)
 }
 void loadCredentials() {
@@ -238,16 +261,21 @@ bool refreshAccess(String &error) {
   if(refreshToken.length()==0){error="Sessão expirada; conecte novamente";return false;}
   String body="client_id="+urlEncode(OAUTH_CLIENT_ID)+"&grant_type=refresh_token&refresh_token="+urlEncode(refreshToken)+"&scope="+urlEncode("openid profile email");
   String response;int status=0;if(!httpsRequest(OAUTH_TOKEN,"POST",body,"",response,status)){error="Falha TLS/rede ao renovar sessão";return false;}
-  String newAccess,newRefresh;if(status<200||status>=300||!jsonString(response,"access_token",newAccess)){error="Renovação recusada (HTTP "+String(status)+"); reconecte a conta";return false;}
+  String newAccess,newRefresh;
+  if(status<200||status>=300){
+    error=(status==400||status==401||status==403)?"Sessão expirada: renovação recusada (HTTP "+String(status)+")":"Falha temporária ao renovar sessão (HTTP "+String(status)+")";
+    return false;
+  }
+  if(!jsonString(response,"access_token",newAccess)){error="Resposta de renovação inválida";return false;}
   jsonString(response,"refresh_token",newRefresh);accessToken=newAccess;if(newRefresh.length())refreshToken=newRefresh;double expires=0;tokenExpiresAt=jsonNumber(response,"expires_in",expires)?time(nullptr)+(time_t)expires:0;deriveTokenClaims();persistCredentials();return true;
 }
 bool ensureFresh(String &error) {if(!authenticated||!accessToken.length()){error="Conta não autenticada";return false;}if(refreshToken.length()&&tokenExpiresAt&&time(nullptr)>tokenExpiresAt-120)return refreshAccess(error);return true;}
 bool fetchUsage(String &error) {
   if(!clockReady()){error="Aguardando sincronização do relógio via NTP";lastUsageStatus=error;usagePollStatus=error;return false;}
-  if(!ensureFresh(error))return false;String response;int status=0;
+  if(!ensureFresh(error)){lastUsageStatus=error;usagePollStatus=error;return false;}String response;int status=0;
   if(!httpsRequest(USAGE_URL,"GET","",accessToken,response,status)){error="Falha TLS/rede na consulta";lastUsageStatus=error;usagePollStatus=error;return false;}
   if(status==401&&refreshToken.length()){
-    if(!refreshAccess(error)){usagePollStatus=error;return false;}
+    if(!refreshAccess(error)){lastUsageStatus=error;usagePollStatus=error;return false;}
     if(!httpsRequest(USAGE_URL,"GET","",accessToken,response,status)){
       error="Falha TLS/rede após renovar";lastUsageStatus=error;usagePollStatus=error;return false;
     }
@@ -258,13 +286,24 @@ bool fetchUsage(String &error) {
   }
   String rate;if(!jsonObject(response,"rate_limit",rate)){error="Resposta sem rate_limit reconhecível";lastUsageStatus=error;usagePollStatus=error;return false;}
   usageJson=rate;struct tm now;if(getLocalTime(&now,10)){char buf[32];strftime(buf,sizeof(buf),"%Y-%m-%d %H:%M:%S BRT",&now);lastUpdated=buf;}else lastUpdated="Horário indisponível";
-  lastUsageStatus="Consulta OK";usagePollStatus="Consulta OK";lastSuccessfulPollMs=millis();return true;
+  lastUsageStatus="Consulta OK";usagePollStatus="Consulta OK";lastSuccessfulPollMs=millis();lastSuccessfulPollAt=time(nullptr);return true;
 }
 
 bool parseWindow(const String &json,const char *key,double &percent,long &resetIn,long &duration,bool &hasDuration,bool &found) {
   String obj;found=jsonObject(json,key,obj);if(!found)return false;double n=0;if(!jsonNumber(obj,"used_percent",n))return false;percent=n;
   double seconds=0;hasDuration=jsonNumber(obj,"limit_window_seconds",seconds);duration=hasDuration?(long)seconds:0;
   double reset=0;if(jsonNumber(obj,"reset_at",reset))resetIn=(long)reset-(long)time(nullptr);else if(jsonNumber(obj,"reset_after_seconds",reset))resetIn=(long)reset;else resetIn=-1;return true;
+}
+void addWindowJson(JsonObject root,const char *field,const char *sourceKey) {
+  double percent=0;long reset=-1,duration=0;bool hasDuration=false,found=false;
+  if(!parseWindow(usageJson,sourceKey,percent,reset,duration,hasDuration,found)){
+    root[field]=nullptr;
+    return;
+  }
+  JsonObject window=root[field].to<JsonObject>();
+  window["used_percent"]=percent;
+  if(hasDuration)window["window_seconds"]=duration;
+  if(reset>=-1)window["reset_in_seconds"]=reset;
 }
 void compactDuration(long seconds,char *out,size_t size) {
   if(seconds<=0){snprintf(out,size,"?");return;}
@@ -335,26 +374,27 @@ void displayWifiRetryOled() {
   snprintf(line,sizeof(line),timerLabel,remainingSeconds);display.println(line);
   display.display();
 }
-String windowJson(const String &key) {
-  double pct=0;long reset=-1,duration=0;bool hasDuration=false,found=false;if(!parseWindow(usageJson,key.c_str(),pct,reset,duration,hasDuration,found))return "null";
-  String s="{\"used_percent\":"+String(pct,2);if(hasDuration)s+=",\"window_seconds\":"+String(duration);if(reset>=-1)s+=",\"reset_in_seconds\":"+String(reset);s+="}";return s;
-}
 String statusJson() {
   IPAddress ip=WiFi.localIP();
   bool ready=WiFi.status()==WL_CONNECTED&&ip!=IPAddress(0,0,0,0);
-  return String("{\"wifi\":")+(ready?"true":"false")+",\"ip\":\""+jsonEscape(ready?ip.toString():String(""))+"\"}";
+  JsonDocument doc;
+  doc["wifi"]=ready;
+  doc["ip"]=ready?ip.toString():String("");
+  return serializeJsonDoc(doc);
 }
 String chatStatusJson() {
-  String human = lastSuccessfulPollMs ? String((millis()-lastSuccessfulPollMs)/1000) + "s atras" : "nunca";
-  String json = "{\"authenticated\":\"";  json += (authenticated?"true":"false");
-  json += ",\"status\":\"" + jsonEscape(authStatus) + "\"";
-  json += ",\"last_usage\":\"" + jsonEscape(lastUsageStatus) + "\"";
-  json += ",\"poll_status\":\"" + jsonEscape(usagePollStatus) + "\"";
-  json += ",\"last_poll\":\"" + jsonEscape(lastSuccessfulPollMs?String(lastSuccessfulPollMs):String("0")) + "\"";
-  json += ",\"last_poll_human\":\"" + jsonEscape(human) + "\"";
-  json += ",\"poll_interval_s\":\"" + String(USAGE_POLL_INTERVAL_MS/1000) + "\"";
-  json += "}";
-  return json;
+  JsonDocument doc;
+  const time_t now=time(nullptr);
+  const bool stale=lastSuccessfulPollMs!=0&&millis()-lastSuccessfulPollMs>USAGE_POLL_INTERVAL_MS*3;
+  doc["authenticated"]=authenticated;
+  doc["status"]=authStatus;
+  doc["last_usage"]=lastUsageStatus;
+  doc["poll_status"]=usagePollInProgress?"Consultando...":(stale?"Desatualizado":usagePollStatus);
+  doc["poll_stale"]=stale;
+  doc["last_poll"]=lastSuccessfulPollAt?(uint64_t)lastSuccessfulPollAt*1000ULL:0ULL;
+  doc["last_poll_human"]=lastSuccessfulPollAt&&now>=lastSuccessfulPollAt?String((long)(now-lastSuccessfulPollAt))+"s atras":"nunca";
+  doc["poll_interval_s"]=USAGE_POLL_INTERVAL_MS/1000;
+  return serializeJsonDoc(doc);
 }
 String makeAuthorizationUrl() {
   pendingVerifier=randomUrlToken(32);pendingState=randomUrlToken(32);if(!pendingVerifier.length()||!pendingState.length())return "";
@@ -383,32 +423,44 @@ void updateOled() {
 void handleRoot(){if(!localClient()){server.send(403,"text/plain","Local network only");return;}server.sendHeader("Cache-Control","no-store, no-cache, must-revalidate");server.send_P(200,"text/html; charset=utf-8",WEB_PAGE);}
 void handleStatus(){if(!guardApi())return;sendJson(200,statusJson());}
 void handleChatStatus(){if(!guardApi())return;sendJson(200,chatStatusJson());}
-void handleConnect(){if(!guardApi(true))return;String url=makeAuthorizationUrl();if(!url.length()){sendJson(500,"{\"error\":\"Falha ao gerar PKCE\"}");return;}authStatus="Aguardando autorização";sendJson(200,"{\"authorization_url\":\""+jsonEscape(url)+"\"}");}
-void handleCallback(){if(!guardApi(true))return;if(!clockReady()){sendJson(503,"{\"error\":\"Relogio aguardando sincronizacao NTP; aguarde e reenvie a mesma URL de callback. O fluxo OAuth nao foi consumido.\"}");return;}String callback=server.arg("callback"),code,state,error,verifier=pendingVerifier;
-  if(!parseCallback(callback,code,state,error)){sendJson(400,"{\"error\":\""+jsonEscape(error)+"\"}");callback="";return;}
-  String digest=codeDigest(code);if(!digest.length()||digest==lastConsumedCodeDigest){code="";callback="";sendJson(400,"{\"error\":\"Authorization code já utilizado ou inválido\"}");return;}lastConsumedCodeDigest=digest;
+void handleConnect(){if(!guardApi(true))return;String url=makeAuthorizationUrl();if(!url.length()){sendJsonError(500,"Falha ao gerar PKCE");return;}authStatus="Aguardando autorização";JsonDocument doc;doc["authorization_url"]=url;sendJson(200,serializeJsonDoc(doc));}
+void handleCallback(){if(!guardApi(true))return;if(!clockReady()){sendJsonError(503,"Relógio aguardando sincronização NTP; aguarde e reenvie a mesma URL de callback. O fluxo OAuth não foi consumido.");return;}String callback=server.arg("callback"),code,state,error,verifier=pendingVerifier;
+  if(!parseCallback(callback,code,state,error)){sendJsonError(400,error);callback="";return;}
+  String digest=codeDigest(code);if(!digest.length()||digest==lastConsumedCodeDigest){code="";callback="";sendJsonError(400,"Authorization code já utilizado ou inválido");return;}lastConsumedCodeDigest=digest;
   // Consumir state/verifier antes da troca garante uso único, inclusive em falha.
   pendingState="";pendingVerifier="";callback="";authStatus="Validando autenticação";
-  if(!exchangeCode(code,verifier,error)){code="";verifier="";authStatus="Erro OAuth";sendJson(502,"{\"error\":\""+jsonEscape(error)+"\"}");return;}
-  code="";verifier="";sendJson(200,"{\"ok\":true,\"message\":\"Autenticação concluída\"}");
+  if(!exchangeCode(code,verifier,error)){code="";verifier="";authStatus="Erro OAuth";sendJsonError(502,error);return;}
+  code="";verifier="";JsonDocument doc;doc["ok"]=true;doc["message"]="Autenticação concluída";sendJson(200,serializeJsonDoc(doc));
 }
-void handleDisconnect(){if(!guardApi(true))return;pendingState="";pendingVerifier="";clearCredentials();authStatus="Desconectado";showOled("CHATGPT AUTH",WiFi.localIP().toString().c_str());sendJson(200,"{\"ok\":true}");}
-void handleUsage(){if(!guardApi())return;String error;if(!fetchUsage(error)){if(error.startsWith("Sessão expirada")||error.startsWith("Renovação recusada")){clearCredentials();authStatus="Erro: sessão expirada";}int httpStatus=error.startsWith("Aguardando sincronizacao")?503:502;sendJson(httpStatus,"{\"error\":\""+jsonEscape(error)+"\"}");return;}
-  String body="{\"status\":\""+jsonEscape(lastUsageStatus)+"\",\"updated\":\""+jsonEscape(lastUpdated)+"\",\"primary\":"+windowJson("primary_window")+",\"secondary\":"+windowJson("secondary_window")+"}";sendJson(200,body);
+void handleDisconnect(){if(!guardApi(true))return;pendingState="";pendingVerifier="";clearCredentials();authStatus="Desconectado";showOled("CHATGPT AUTH",WiFi.localIP().toString().c_str());JsonDocument doc;doc["ok"]=true;sendJson(200,serializeJsonDoc(doc));}
+void handleUsage(){
+  if(!guardApi())return;
+  if(!usageFetchMutex||xSemaphoreTake(usageFetchMutex,0)!=pdTRUE){sendJsonError(409,"Consulta de utilização já em andamento");return;}
+  usagePollInProgress=true;usagePollStatus="Consultando...";
+  String error;const bool ok=fetchUsage(error);
+  usagePollInProgress=false;lastUsagePollMs=millis();
+  if(!ok&&(error.startsWith("Sessão expirada")||error.startsWith("Renovação recusada"))){clearCredentials();authStatus="Erro: sessão expirada";}
+  xSemaphoreGive(usageFetchMutex);
+  if(!ok){int httpStatus=error.startsWith("Aguardando sincronizacao")?503:502;sendJsonError(httpStatus,error);return;}
+  JsonDocument doc;doc["status"]=lastUsageStatus;doc["updated"]=lastUpdated;doc["poll_status"]=usagePollStatus;
+  doc["poll_stale"]=false;doc["last_poll"]=lastSuccessfulPollAt?(uint64_t)lastSuccessfulPollAt*1000ULL:0ULL;
+  doc["last_poll_human"]=lastSuccessfulPollAt?String((long)(time(nullptr)-lastSuccessfulPollAt))+"s atras":"nunca";
+  doc["poll_interval_s"]=USAGE_POLL_INTERVAL_MS/1000;
+  JsonObject root=doc.to<JsonObject>();addWindowJson(root,"primary","primary_window");addWindowJson(root,"secondary","secondary_window");
+  sendJson(200,serializeJsonDoc(doc));
 }
 void handleNotFound(){server.send(404,"text/plain","Not found");}
 
 String pollIntervalJson() {
   static const unsigned long options[] = {30000,60000,120000,300000,600000};
-  String json="{\"current\":"+String(USAGE_POLL_INTERVAL_MS)+",\"options\":[";
-  for(size_t i=0;i<sizeof(options)/sizeof(options[0]);i++){if(i)json+=",";json+=String(options[i]);}
-  json+="],\"min\":10000,\"max\":3600000}";
-  return json;
+  JsonDocument doc;doc["current"]=USAGE_POLL_INTERVAL_MS;doc["min"]=10000;doc["max"]=3600000;
+  JsonArray values=doc["options"].to<JsonArray>();for(unsigned long option:options)values.add(option);
+  return serializeJsonDoc(doc);
 }
 
 void handleGetPollInterval(){if(!guardApi())return;sendJson(200,pollIntervalJson());}
 
-void handleSetPollInterval(){if(!guardApi(true))return;String intervalStr=server.arg("interval");unsigned long interval=intervalStr.toInt();if(interval==0){sendJson(400,"{\"error\":\"intervalo inválido\"}");return;}savePollInterval(interval);lastUsagePollMs=0;sendJson(200,pollIntervalJson());}
+void handleSetPollInterval(){if(!guardApi(true))return;String intervalStr=server.arg("interval");unsigned long interval=intervalStr.toInt();if(interval==0){sendJsonError(400,"intervalo inválido");return;}savePollInterval(interval);lastUsagePollMs=0;sendJson(200,pollIntervalJson());}
 
 void configureWebRoutes() {
   const char *headers[]={"Origin","X-AI-Monitor"};server.collectHeaders(headers,2);
