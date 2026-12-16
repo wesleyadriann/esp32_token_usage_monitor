@@ -89,6 +89,11 @@ void onWiFiEvent(arduino_event_id_t event, arduino_event_info_t info) {
       wifiEventState=WIFI_EVENT_ASSOCIATED;
       break;
     case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
+      uint8_t reason = info.wifi_sta_disconnected.reason;
+      Serial.printf("[%lu ms] WiFi desconectado: Reason %u - %s\n", 
+                    millis(), reason, WiFi.disconnectReasonName((wifi_err_reason_t)reason));
+      wifiEventState=0;
+      break;
     case ARDUINO_EVENT_WIFI_STA_STOP:
       wifiEventState=0;
       break;
