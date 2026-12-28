@@ -91,13 +91,68 @@ Before changing behavior, inspect the relevant existing code and README. Keep do
 - Do not persist temporary authorization codes or PKCE verifiers beyond their required lifecycle.
 - Keep token-related error messages useful but free of secrets.
 
+## Code quality and organization
+
+Follow practical Clean Code practices adapted to this ESP32/Arduino C++ codebase. Improve clarity without introducing unnecessary abstractions, frameworks, or complexity.
+
+### Reading order and function organization
+
+- Organize functions in a top-down, narrative order: high-level workflows first (`setup()`, `loop()`, HTTP handlers, provider workflows), followed by the helpers and implementation details they call.
+- Group related functions together by responsibility or feature so the main execution flow can be read without jumping around the file.
+- Avoid arbitrary ordering and avoid scattering related declarations and implementations across the file.
+
+### Vertical organization
+
+- Separate logical sections with consistent, meaningful whitespace; keep related statements together and separate distinct steps with blank lines.
+- Avoid excessively long functions and large blocks that mix unrelated responsibilities.
+- Keep declarations close to their use when it improves readability, while respecting Arduino/C++ declaration and compilation requirements.
+- Use comments or section headings to mark meaningful boundaries, not to narrate obvious code.
+
+### Horizontal organization and formatting
+
+- Keep lines reasonably short and avoid deeply nested or hard-to-scan expressions.
+- Use consistent indentation, brace placement, spacing, and formatting throughout the project.
+- Break long function calls, conditions, declarations, and expressions across lines at logical boundaries.
+- Do not compress multiple statements onto a single line.
+- Prefer guard clauses and early returns when they make control flow flatter and clearer.
+
+### Declarative and meaningful names
+
+- Use descriptive names that communicate intent and responsibility; avoid generic names such as `data`, `value`, `process()`, or `handle()` when more specific names fit.
+- Use consistent naming conventions across functions, variables, constants, types, and macros (for example, `camelCase` for functions and variables, `UPPER_SNAKE_CASE` for constants and macros, `PascalCase` for types).
+- Name booleans so they read naturally as conditions (for example, `isConnected`, `hasValidToken`, `shouldRetry`).
+- Avoid unexplained abbreviations and single-letter names except in short, conventional scopes such as loop indexes.
+- Name functions after the action they perform and variables after the value or state they represent.
+
+### Function design and responsibilities
+
+- Give each function one clear responsibility at a consistent level of abstraction.
+- Prefer small, focused functions with explicit inputs and outputs.
+- Avoid excessive parameter lists, hidden side effects, and functions that both coordinate a workflow and implement many low-level details.
+- Keep state changes explicit and localized where practical.
+- Extract a helper when it names a meaningful concept or removes duplicated logic; do not add abstractions that only create indirection.
+
+### Maintainability and correctness
+
+- Avoid duplicated logic; keep shared behavior consistent without over-generalizing.
+- Prefer named constants and appropriately scoped types over magic numbers and unexplained literals (for example, timeouts, polling intervals, buffer sizes, and endpoint paths).
+- Make error paths, retry behavior, resource ownership, and state transitions explicit.
+- Check return values from Wi-Fi, HTTP, JSON, Preferences, and display operations where APIs provide them.
+- Validate external input and handle unavailable hardware, network failures, and unexpected responses deliberately.
+- Avoid unnecessary global mutable state; when globals are required by the embedded architecture, keep their scope and purpose clear.
+- Keep comments focused on intent, constraints, and non-obvious decisions, and update or remove comments that become stale.
+- Do not silently change behavior during readability-only refactors.
+
+### Embedded-project constraints
+
+- Clean Code improvements must respect ESP32-C3 RAM, flash, stack, timing, and reliability constraints.
+- Avoid unnecessary dynamic allocation, heavyweight dependencies, or extra layers when a simpler implementation is sufficient.
+- Do not block time-sensitive workflows unnecessarily; preserve non-blocking patterns where the project relies on them.
+- Follow the existing Arduino/ESP32 core and library conventions used by the repository, and avoid overengineering.
+
 ## Changes to the code
 
-- Prefer clear, descriptive names and small functions.
-- Check return values from Wi-Fi, HTTP, JSON, Preferences, and display operations where APIs provide them.
-- Use constants for repeated timeouts, polling intervals, buffer sizes, and endpoint paths.
-- Keep comments focused on non-obvious constraints and reasons, not restating each line.
-- Avoid unrelated formatting churn.
+- Avoid unrelated formatting churn when making targeted fixes.
 - Update `README.md` when setup, dependencies, security posture, endpoints, or supported behavior changes.
 
 ## Validation expectations
